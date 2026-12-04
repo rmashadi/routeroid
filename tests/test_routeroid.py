@@ -95,6 +95,55 @@ class LineReaderTests(unittest.TestCase):
         os.close(r)
 
 
+class TerminalStyle(unittest.TestCase):
+    def setUp(self):
+        self._old = dict(m._STATE)
+
+    def tearDown(self):
+        m._STATE.update(self._old)
+
+    def test_color_enabled_rules(self):
+        self.assertTrue(m.color_enabled(True, {}))
+        self.assertFalse(m.color_enabled(False, {}))                          # piped output stays plain
+        self.assertFalse(m.color_enabled(True, {"NO_COLOR": "1"}))
+        self.assertFalse(m.color_enabled(True, {}, off=True))                 # --no-color
+        self.assertFalse(m.color_enabled(True, {"TERM": "dumb"}))
+        self.assertTrue(m.color_enabled(False, {"ROUTEROID_COLOR": "always"}))
+        self.assertFalse(m.color_enabled(True, {"NO_COLOR": "1", "ROUTEROID_COLOR": "always"}))
+
+    def test_plain_mode_has_no_escape_codes_and_keeps_the_old_log_format(self):
+        import contextlib, io, re
+        m._STATE["color"] = False
+        self.assertEqual(m.paint("x", m.GREEN, m.BOLD), "x")
+        self.assertEqual(m.mark(True), "OK ")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            m.log("adb reverse -> OK", "INFO")
+            m.row("Device", "abc")
+        out = buf.getvalue()
+        self.assertNotIn("\x1b", out)
+        self.assertRegex(out.splitlines()[0], r"^\[\d\d:\d\d:\d\d\] INFO  adb reverse -> OK$")
+        self.assertEqual(out.splitlines()[1], "Device            : abc")
+
+    def test_color_mode_wraps_and_strip_ansi_restores_text(self):
+        import contextlib, io
+        m._STATE["color"] = True
+        painted = m.paint("hello", m.GREEN, m.BOLD)
+        self.assertTrue(painted.startswith("\x1b[") and painted.endswith(m.RESET))
+        self.assertEqual(m.strip_ansi(painted), "hello")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            m.log("DNAT rule: OK 127.0.0.1:8080", "INFO")
+        self.assertIn("[+]", m.strip_ansi(buf.getvalue()))                   # success is promoted to [+]
+        self.assertIn("DNAT rule: OK 127.0.0.1:8080", m.strip_ansi(buf.getvalue()))
+
+    def test_banner_rows_are_aligned(self):
+        widths = {len(r) for r in m.BANNER_ROWS}
+        self.assertEqual(len(m.BANNER_ROWS), 6)
+        self.assertEqual(len(widths), 1, widths)                              # every row has the same width
+        self.assertLessEqual(widths.pop(), 80)
+
+
 class SubprocessStdin(unittest.TestCase):
     def test_children_do_not_inherit_our_stdin(self):
         """Regression: `adb shell` swallowed keystrokes because children inherited stdin."""

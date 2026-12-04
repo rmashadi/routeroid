@@ -24,6 +24,7 @@ import re
 import select
 import shlex
 import shutil
+import signal
 import socket
 import ssl
 import subprocess
@@ -31,7 +32,7 @@ import sys
 import tempfile
 import time
 
-__version__ = "0.2.1"
+__version__ = "0.3.0"
 
 TOOL = "routeroid"
 TAG = TOOL                                   # marker written into the phone's hosts file
@@ -42,8 +43,112 @@ SNI_FALLBACK = "example.com"
 STATE_PATH = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), TOOL, "state.json")
 
 
+# ------------------------------------------------------------------ terminal style
+RESET, BOLD, DIM = "\x1b[0m", "\x1b[1m", "\x1b[2m"
+
+
+def _c(n):
+    return f"\x1b[38;5;{n}m"
+
+
+GREEN, CYAN, MAGENTA, YELLOW, RED, GREY = _c(46), _c(51), _c(201), _c(226), _c(196), _c(244)
+UNICODE = (getattr(sys.stdout, "encoding", None) or "").lower().startswith("utf")
+_STATE = {"color": False, "banner": True}
+
+_GLYPHS = {  # "ANSI Shadow" figlet font, 6 rows each
+    "R": ["██████╗ ", "██╔══██╗", "██████╔╝", "██╔══██╗", "██║  ██║", "╚═╝  ╚═╝"],
+    "O": [" ██████╗ ", "██╔═══██╗", "██║   ██║", "██║   ██║", "╚██████╔╝", " ╚═════╝ "],
+    "U": ["██╗   ██╗", "██║   ██║", "██║   ██║", "██║   ██║", "╚██████╔╝", " ╚═════╝ "],
+    "T": ["████████╗", "╚══██╔══╝", "   ██║   ", "   ██║   ", "   ██║   ", "   ╚═╝   "],
+    "E": ["███████╗", "██╔════╝", "█████╗  ", "██╔══╝  ", "███████╗", "╚══════╝"],
+    "I": ["██╗", "██║", "██║", "██║", "██║", "╚═╝"],
+    "D": ["██████╗ ", "██╔══██╗", "██║  ██║", "██║  ██║", "██████╔╝", "╚═════╝ "],
+}
+BANNER_ROWS = ["".join(_GLYPHS[ch][r] for ch in "ROUTEROID") for r in range(6)]
+SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+ASCII_SPIN = "|/-\\"
+
+
+def color_enabled(isatty, env, off=False):
+    """Colors only on a real terminal; honour NO_COLOR, --no-color and TERM=dumb; ROUTEROID_COLOR=always forces them."""
+    if off or env.get("NO_COLOR"):
+        return False
+    if env.get("ROUTEROID_COLOR", "").lower() == "always":
+        return True
+    if env.get("TERM") == "dumb":
+        return False
+    return bool(isatty)
+
+
+def paint(text, *styles):
+    return f"{''.join(styles)}{text}{RESET}" if _STATE["color"] and styles else str(text)
+
+
+def strip_ansi(text):
+    return re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text)
+
+
+def mark(ok):
+    if not _STATE["color"]:
+        return "OK " if ok else "-- "
+    return paint("✔ " if UNICODE else "OK ", GREEN, BOLD) if ok else paint("✘ " if UNICODE else "-- ", RED, BOLD)
+
+
+def row(label, body):
+    print(f"{paint(f'{label:<18}', CYAN)}{paint(':', GREY)} {body}" if _STATE["color"] else f"{label:<18}: {body}")
+
+
+_HL = [(r"\bOK\b", GREEN + BOLD), (r"\bREADY\b", GREEN + BOLD), (r"\b(?:FAILED|FAIL)\b", RED + BOLD),
+       (r"reaching the proxy", GREEN), (r"no traffic yet", YELLOW),
+       (r"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b", CYAN), (r"\bwaiting\b", YELLOW)]
+_LEVELS = {"INFO": ("[*]", CYAN), "OK": ("[+]", GREEN), "WARN": ("[!]", YELLOW), "ERROR": ("[x]", RED), "DEBUG": ("[~]", MAGENTA)}
+
+
+def hl(msg):
+    for rx, style in _HL:
+        msg = re.sub(rx, lambda m, st=style: f"{st}{m.group(0)}{RESET}", msg)
+    return msg
+
+
 def log(msg, lvl="INFO"):
-    print(f"[{datetime.datetime.now():%H:%M:%S}] {lvl:5} {msg}", flush=True)
+    ts = f"{datetime.datetime.now():%H:%M:%S}"
+    if not _STATE["color"]:
+        print(f"[{ts}] {lvl:5} {msg}", flush=True)
+        return
+    if lvl == "INFO" and re.search(r"\b(OK|READY|done)\b", msg) and not re.search(r"FAIL", msg):
+        lvl = "OK"
+    sym, col = _LEVELS.get(lvl, ("[*]", CYAN))
+    print(f"{paint(ts, GREY)} {paint(sym, col, BOLD)} {hl(msg)}", flush=True)
+
+
+def banner():
+    cols = shutil.get_terminal_size((80, 24)).columns
+    if _STATE["color"] and _STATE["banner"]:
+        if cols >= 72:
+            for r, g in zip(BANNER_ROWS, (46, 47, 48, 49, 50, 51)):
+                print(paint(r, _c(g), BOLD))
+        else:
+            print(paint(f" ▌ {TOOL.upper()} ▐ ", GREEN, BOLD))
+        print(paint(f"  android traffic → your proxy · over usb · v{__version__}", GREY))
+        print(paint("  [ authorized testing only ]", _c(208), BOLD))
+        print()
+    else:
+        print(f"{TOOL} {__version__}")
+
+
+def spin_wait(seconds, text):
+    """Spinner while waiting (only on a color terminal); plain sleep otherwise."""
+    if not (_STATE["color"] and sys.stdout.isatty()):
+        time.sleep(seconds)
+        return
+    end, i = time.time() + seconds, 0
+    while time.time() < end:
+        sys.stdout.write(f"\r{paint(SPINNER[i % len(SPINNER)] if UNICODE else ASCII_SPIN[i % 4], GREEN, BOLD)} {paint(text, GREY)}")
+        sys.stdout.flush()
+        time.sleep(0.1)
+        i += 1
+    sys.stdout.write("\r\x1b[2K")
+    sys.stdout.flush()
 
 
 def run(cmd, timeout=20, data=None):
@@ -413,23 +518,24 @@ def scope_guard(args):
 
 def print_status(dev, args, uids):
     s = snapshot(dev, args, uids)
-    mark = lambda b: "OK " if b else "-- "
-    print(f"Device            : {dev.serial}   apps={list(uids) or list(args.packages)}   uids={s['uids'] or '-'}")
-    print(f"Phone network     : iface={s['phone_iface']}  ssid={s['ssid']}   (irrelevant for the USB path)")
+    if _STATE["color"]:
+        print(paint("── status " + "─" * 52, GREEN, DIM))
+    row("Device", f"{dev.serial}   apps={list(uids) or list(args.packages)}   uids={s['uids'] or '-'}")
+    row("Phone network", f"iface={s['phone_iface']}  ssid={s['ssid']}   (irrelevant for the USB path)")
     if args.host:
-        print(f"Laptop -> target  : {args.host[0]} = {s['laptop_ip']} via {s['laptop_dev']}  "
-              f"{mark(s['target_reachable'])}reachable  {mark(s['vpn_like'])}VPN-like interface")
-    print(f"Proxy :{args.proxy_port}      : {mark(s['proxy_listening'])}listening  "
-          f"{mark(s['proxy_invisible'])}invisible proxying ('{args.proxy_cert_match}' cert for the SNI)")
-    print(f"adb reverse       : {mark(s['reverse'])}tcp:{args.proxy_port}")
-    print(f"hosts on phone    : {mark(s['hosts'])}{args.host or '(none needed)'}")
-    print(f"iptables DNAT     : {mark(s['rules'])}dport={args.ports}")
+        row("Laptop -> target", f"{args.host[0]} = {s['laptop_ip']} via {s['laptop_dev']}  "
+            f"{mark(s['target_reachable'])}reachable  {mark(s['vpn_like'])}VPN-like interface")
+    row(f"Proxy :{args.proxy_port}", f"{mark(s['proxy_listening'])}listening  "
+        f"{mark(s['proxy_invisible'])}invisible proxying ('{args.proxy_cert_match}' cert for the SNI)")
+    row("adb reverse", f"{mark(s['reverse'])}tcp:{args.proxy_port}")
+    row("hosts on phone", f"{mark(s['hosts'])}{args.host or '(none needed)'}")
+    row("iptables DNAT", f"{mark(s['rules'])}dport={args.ports}")
     out = dev.su("iptables -t nat -L OUTPUT -v -n | grep DNAT")[1]
     if out:
-        print("  counters        :", re.sub(r"\s+", " ", out).replace(" DNAT tcp -- * * 0.0.0.0/0 0.0.0.0/0", ""))
+        row("  counters", re.sub(r"\s+", " ", out).replace(" DNAT tcp -- * * 0.0.0.0/0 0.0.0.0/0", ""))
     ca = proxy_ca_in_system_store(dev, args.proxy_port, args.host[0] if args.host else SNI_FALLBACK) if s["proxy_listening"] else None
     if ca is not None:
-        print(f"proxy CA in phone : {mark(ca[1])}system store ({ca[0]}.0)")
+        row("proxy CA in phone", f"{mark(ca[1])}system store ({ca[0]}.0)")
         if not ca[1]:
             log("The proxy CA is NOT in the system trust store: HTTPS apps will reject the proxy certificate "
                 "(see magisk-module/).", "WARN")
@@ -571,7 +677,7 @@ STDIN = LineReader(0)
 
 
 def ask(prompt, default=""):
-    sys.stdout.write(prompt)
+    sys.stdout.write(paint(prompt, CYAN))
     sys.stdout.flush()
     try:
         v = STDIN.readline()
@@ -613,7 +719,7 @@ def wait_for_device(args, announced=None):
                     log(f"{d['serial']}: unauthorized — unlock the phone and accept the 'Allow USB debugging' prompt.", "WARN")
                 elif d["state"] == "offline":
                     log(f"{d['serial']}: offline — re-plug the cable or run `adb kill-server`.", "WARN")
-        time.sleep(1)
+        spin_wait(1.0, "waiting for a device… plug it in over USB")
 
 
 def pick_apps(dev, preselect=None):
@@ -625,9 +731,10 @@ def pick_apps(dev, preselect=None):
     fg = foreground_package(dev)
     view = items
     while True:
-        print(f"\nThird-party apps ({len(view)}/{len(items)}):")
+        print(paint(f"\nThird-party apps ({len(view)}/{len(items)}):", GREEN, BOLD))
         for i, p in enumerate(view, 1):
-            print(f"  {i:>3}) {p}{'   <- foreground' if p == fg else ''}")
+            tag = paint("   <- foreground", MAGENTA, BOLD) if p == fg else ""
+            print(f"  {paint(f'{i:>3})', GREEN)} {p}{tag}")
         hint = "numbers (1,3-4) | text to filter | f=foreground app | a=all | q=quit"
         try:
             kind, val = parse_selection(ask(f"Select app(s) [{hint}]: ", "q"), view, fg if fg in items else None)
@@ -718,8 +825,9 @@ def run_session(dev, args, uids):
 
 
 def cmd_auto(args):
-    print(f"{TOOL} {__version__} — plug in a rooted Android phone (USB debugging on); I will detect it.\n"
-          f"Proxy listener expected on 127.0.0.1:{args.proxy_port} (use --proxy-port to change).\n")
+    banner()
+    print(paint(f"{TOOL} {__version__} — plug in a rooted Android phone (USB debugging on); I will detect it.", CYAN)
+          + f"\nProxy listener expected on 127.0.0.1:{args.proxy_port} (use --proxy-port to change).\n")
     state = load_state()
     announced = set()
     selection = {}                                  # remembered per serial for this run
@@ -780,6 +888,37 @@ def cmd_auto(args):
 
 
 # ------------------------------------------------------------------ CLI
+def cmd_demo():
+    """Preview of the terminal style. No device needed."""
+    banner()
+    log("Device connected: ABC123  Pixel 3  Android 12  root=yes")
+    print(paint("\nThird-party apps (3/46):", GREEN, BOLD))
+    for i, p in enumerate(["com.example.bank", "com.example.notes", "org.example.shop"], 1):
+        print(f"  {paint(f'{i:>3})', GREEN)} {p}{paint('   <- foreground', MAGENTA, BOLD) if i == 2 else ''}")
+    print(paint("Select app(s) [numbers (1,3-4) | text to filter | f=foreground app | a=all | q=quit]: ", CYAN) + "2\n")
+    log("adb reverse tcp:8080 -> OK")
+    log("iptables DNAT com.example.notes(uid 10234) dport=[443] -> 127.0.0.1:8080: OK")
+    log("READY. Restart the app(s) so they pick up the new network path.")
+    print()
+    if _STATE["color"]:
+        print(paint("── status " + "─" * 52, GREEN, DIM))
+    row("Device", "ABC123   apps=['com.example.notes']   uids=10234")
+    row("Phone network", "iface=wlan0  ssid=Cafe-WiFi   (irrelevant for the USB path)")
+    row("Proxy :8080", f"{mark(True)}listening  {mark(True)}invisible proxying ('PortSwigger' cert for the SNI)")
+    row("adb reverse", f"{mark(True)}tcp:8080")
+    row("hosts on phone", f"{mark(True)}(none needed)")
+    row("iptables DNAT", f"{mark(True)}dport=[443]")
+    row("proxy CA in phone", f"{mark(False)}system store (9a5ba575.0)")
+    row("  counters", "59 3572 owner UID match 10234 tcp dpt:443 to:127.0.0.1:8080")
+    log("The proxy CA is NOT in the system trust store: HTTPS apps will reject the proxy certificate (see magisk-module/).", "WARN")
+    log("DNAT packets: 0 -> 12  (app traffic is reaching the proxy)")
+    log("Device unplugged — waiting for it to come back (your selection is remembered).", "WARN")
+    log("Setup partially failed, see messages above.", "ERROR")
+    log("command received: 't'", "DEBUG")
+    print(paint("\nCommands (type + Enter):  s = switch app(s)   t = test   i = status   q = quit   ? = help\n", GREY))
+    return 0
+
+
 def build_parser():
     ap = argparse.ArgumentParser(
         prog=TOOL,
@@ -802,11 +941,16 @@ def build_parser():
     ap.add_argument("--allow-any-host", "--allow-non-stg", dest="allow_any_host", action="store_true",
                     help="skip the scope guard (only when you are explicitly authorized to test the host)")
     ap.add_argument("--config", help="JSON file with default option values (keys are the option names)")
+    ap.add_argument("--no-color", action="store_true", help="plain output (also honoured: NO_COLOR, non-TTY output)")
+    ap.add_argument("--no-banner", action="store_true", help="do not print the ASCII banner")
+    ap.add_argument("--demo", action="store_true", help="preview the terminal style (no device needed) and exit")
     ap.add_argument("--version", action="version", version=f"{TOOL} {__version__}")
     return ap
 
 
 def main(argv=None):
+    if hasattr(signal, "SIGPIPE"):               # `routeroid ... | head` must not print a traceback
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     ap = build_parser()
     args = ap.parse_args(argv)
     if args.config:
@@ -821,6 +965,10 @@ def main(argv=None):
         args.ports = parse_ports(args.ports)
     except ValueError as e:
         ap.error(str(e))
+    _STATE["color"] = color_enabled(sys.stdout.isatty(), os.environ, args.no_color)
+    _STATE["banner"] = not args.no_banner
+    if args.demo:
+        sys.exit(cmd_demo())
     args.cmd = args.cmd or "auto"
     args.packages = args.packages or []
     args.host = [h for h in (args.host or [])]
