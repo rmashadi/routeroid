@@ -1,0 +1,6 @@
+id=proxy-ca-system-store
+name=Proxy CA (system store)
+version=v1.0
+versionCode=1
+author=routeroid
+description=Installs the CA files in certs/ into the system trust store on every boot (testing devices only).
