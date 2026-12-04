@@ -45,6 +45,19 @@ Commands (type + Enter):  s = switch app(s)   t = test (restart app)   i = statu
 While a session runs: `s` switch apps, `t` restart the app(s) and check that traffic reaches the proxy, `i` full status,
 `q` quit (it offers to remove the redirect from the phone).
 
+## Terminal output
+
+On a color terminal routeroid prints a hacker-style UI: an ASCII banner, `[+] [*] [!] [x]` log levels, green/red
+check marks in the status, and a spinner while it waits for a device. Preview it without a phone:
+
+```bash
+python3 routeroid.py --demo
+```
+
+Output is plain whenever stdout is not a terminal (pipes, files, CI), so scripts are unaffected. Disable colors with
+`--no-color` or the `NO_COLOR` environment variable, hide the banner with `--no-banner`, and force colors on a
+pipe with `ROUTEROID_COLOR=always`.
+
 ## How it works
 
 ```
@@ -103,6 +116,8 @@ python3 routeroid.py teardown                                   # remove everyth
 | `--fail-open` | off | `watch`/session: drop the DNAT rules while the proxy is down |
 | `--scope-regex` / `--allow-any-host` | see below | Scope guard for internal hosts |
 | `--config FILE` | — | JSON defaults (see `examples/config.example.json`) |
+| `--no-color` / `--no-banner` | off | Plain output / hide the banner (`NO_COLOR` is honoured too) |
+| `--demo` | off | Preview the terminal style without a device |
 
 Remembered selections live in `~/.config/routeroid/state.json` (per device serial). Set `ROUTEROID_DEBUG=1` to log the
 commands the session loop receives.

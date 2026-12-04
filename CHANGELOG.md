@@ -1,4 +1,9 @@
 # Changelog
+## 0.3.0
+- **Terminal UI:** ASCII banner, `[+] [*] [!] [x] [~]` log levels, coloured status marks, coloured prompts and a spinner
+  while waiting for a device. Plain output when stdout is not a terminal.
+- New options: `--no-color`, `--no-banner`, `--demo` (preview without a device); honours `NO_COLOR`, `ROUTEROID_COLOR=always`.
+- `SIGPIPE` is handled, so `routeroid ... | head` no longer prints a traceback.
 ## 0.2.1
 - **Fix:** keystrokes typed while routeroid was running an `adb` command could be swallowed (child processes
   inherited stdin and `adb shell` consumed it), so commands such as `t` or `q` were sometimes ignored in interactive mode.
