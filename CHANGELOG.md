@@ -1,4 +1,7 @@
 # Changelog
+## 0.2.1
+- **Fix:** keystrokes typed while routeroid was running an `adb` command could be swallowed (child processes
+  inherited stdin and `adb shell` consumed it), so commands such as `t` or `q` were sometimes ignored in interactive mode.
 ## 0.2.0
 - **Interactive mode** (run with no command): detects the device on USB plug-in, lists third-party apps, lets you pick one
   or more (numbers/ranges, text filter, foreground app), asks for internal hosts only when needed, confirms authorization,

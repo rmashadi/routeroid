@@ -95,6 +95,17 @@ class LineReaderTests(unittest.TestCase):
         os.close(r)
 
 
+class SubprocessStdin(unittest.TestCase):
+    def test_children_do_not_inherit_our_stdin(self):
+        """Regression: `adb shell` swallowed keystrokes because children inherited stdin."""
+        rc, out, _ = m.run([sys.executable, "-c", "import sys; sys.stdout.write(sys.stdin.read())"], timeout=10)
+        self.assertEqual((rc, out), (0, ""))                  # DEVNULL: immediate EOF, nothing inherited
+
+    def test_explicit_input_still_works(self):
+        rc, out, _ = m.run([sys.executable, "-c", "import sys; sys.stdout.write(sys.stdin.read().upper())"], data=b"abc")
+        self.assertEqual((rc, out), (0, "ABC"))
+
+
 class Cli(unittest.TestCase):
     def test_package_required_for_scripted_commands(self):
         for cmd in ("setup", "watch", "test"):

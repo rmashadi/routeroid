@@ -31,7 +31,7 @@ import sys
 import tempfile
 import time
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 TOOL = "routeroid"
 TAG = TOOL                                   # marker written into the phone's hosts file
@@ -47,8 +47,10 @@ def log(msg, lvl="INFO"):
 
 
 def run(cmd, timeout=20, data=None):
+    # Never let a child inherit our stdin: `adb shell` reads it and would swallow keystrokes typed meanwhile.
+    stdin_kw = {"input": data} if data is not None else {"stdin": subprocess.DEVNULL}
     try:
-        p = subprocess.run(cmd, capture_output=True, timeout=timeout, input=data)
+        p = subprocess.run(cmd, capture_output=True, timeout=timeout, **stdin_kw)
         dec = (lambda b: (b or b"").decode("utf-8", "replace").strip())
         return p.returncode, dec(p.stdout), dec(p.stderr)
     except subprocess.TimeoutExpired:
