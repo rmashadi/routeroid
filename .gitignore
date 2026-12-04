@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+*.zip
+*.log
+build/
+.venv/
+# never commit certificates or captured traffic
+*.der
+*.pem
+*.0
+*.burp
+*.har
