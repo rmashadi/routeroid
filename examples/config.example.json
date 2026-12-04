@@ -1,0 +1,8 @@
+{
+  "package": ["com.example.app", "org.example.shop"],
+  "host": ["api.staging.example.com"],
+  "proxy-port": 8080,
+  "ports": "443",
+  "interval": 3,
+  "fail-open": false
+}

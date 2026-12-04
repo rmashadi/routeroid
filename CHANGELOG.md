@@ -1,0 +1,17 @@
+# Changelog
+## 0.2.0
+- **Interactive mode** (run with no command): detects the device on USB plug-in, lists third-party apps, lets you pick one
+  or more (numbers/ranges, text filter, foreground app), asks for internal hosts only when needed, confirms authorization,
+  installs the redirect and keeps it healthy.
+- **Remembers the selection per device** (`~/.config/routeroid/state.json`) and re-applies it automatically after an
+  unplug/re-plug or reboot.
+- `--package` is repeatable; `--host` is optional (public hosts need no hosts mapping).
+- Warns when the proxy CA is not in the phone's system trust store (needs `openssl` on the laptop).
+- Helpful hints for `unauthorized` / `offline` devices; unified stdin reader (no lost input between prompts and commands).
+- `ROUTEROID_DEBUG=1` logs received session commands.
+## 0.1.0
+- First release: `setup`, `status`, `watch`, `test`, `teardown`.
+- Per-UID DNAT to a loopback proxy port, `adb reverse` over USB, `hosts` bind-mount with the original content preserved.
+- `watch` mode re-applies missing pieces (reboot, USB re-plug, deleted rules) and can fail open.
+- Scope guard (`--scope-regex`, `--allow-any-host`).
+- Optional Magisk module template to keep the proxy CA in the system trust store across reboots.
