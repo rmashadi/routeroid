@@ -23,7 +23,8 @@ python3 routeroid.py                      # or: python3 routeroid.py --proxy-por
 1. **Detects the phone** as soon as you plug it in (and tells you if it is `unauthorized` or `offline`).
 2. **Lists the third-party apps** installed on it. Pick with numbers (`1,3-4`), type text to filter, or `f` for the app
    that is in the foreground right now.
-3. Asks for **internal hostnames** only if the phone cannot resolve them (VPN-only test environments). Empty = none.
+3. **Detects internal hostnames by itself** (VPN-only test environments): it scans the app's APK for hostnames the phone
+   cannot resolve and reads logcat for failed lookups, then asks you to confirm. `--host` still works to force one.
 4. Asks you to **confirm you are authorized**, then installs the redirect, shows a status, and keeps it healthy.
 5. **Remembers your choice per device.** Unplug and re-plug (or reboot the phone): routeroid re-applies the same
    selection automatically, no questions asked.

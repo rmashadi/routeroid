@@ -144,6 +144,41 @@ class TerminalStyle(unittest.TestCase):
         self.assertLessEqual(widths.pop(), 80)
 
 
+class HostDiscovery(unittest.TestCase):
+    def test_parse_unresolved_hosts_dart_java_and_dedup(self):
+        log = ("E/flutter: SocketException: Failed host lookup: 'stg-api.example.dev' (OS Error: No address associated with hostname, errno = 7)\n"
+               "W/System: java.net.UnknownHostException: Unable to resolve host \"Api2.Example.dev\": No address associated\n"
+               "E/flutter: Failed host lookup: 'stg-api.example.dev'\n"
+               "I/other: nothing to see here\n")
+        self.assertEqual(m.parse_unresolved_hosts(log), ["stg-api.example.dev", "api2.example.dev"])
+
+    def test_strict_mode_ignores_loose_matches(self):
+        xml = '<node class="android.view.View" text="UnknownHostException: x"/> Failed host lookup: \'stg-a.example.dev\''
+        self.assertEqual(m.parse_unresolved_hosts(xml, strict=True), ["stg-a.example.dev"])
+
+    def test_parse_unresolved_hosts_empty(self):
+        self.assertEqual(m.parse_unresolved_hosts("I/x: all good\n"), [])
+
+    def test_extract_hosts_from_binary(self):
+        blob = b"\x00\x01https://stg-api.example.dev/v1/x\x00http://Foo.Example.com:8080/\x00https://logo.png\x00https://nodot/"
+        self.assertEqual(m.extract_hosts(blob), ["stg-api.example.dev", "foo.example.com"])
+
+    def test_scoped_label_is_whole_label_only(self):
+        rx = m.DEFAULT_SCOPE_REGEX
+        self.assertTrue(m.scoped_label("stg-api.example.com", rx))
+        self.assertTrue(m.scoped_label("api.dev.example.com", rx))
+        self.assertFalse(m.scoped_label("developers.google.com", rx))
+        self.assertFalse(m.scoped_label("docs.flutter.dev", rx))                 # '.dev' is only the TLD
+        self.assertTrue(m.scoped_label("stg-peruricode.peruri.dev", rx))
+        self.assertFalse(m.scoped_label("pub.dev.google.com.x", "zzz"))
+
+    def test_phone_cannot_resolve(self):
+        self.assertTrue(m.phone_cannot_resolve(1, "ping: unknown host a.example.dev"))
+        self.assertTrue(m.phone_cannot_resolve(2, "ping: bad address 'a.example.dev'"))
+        self.assertFalse(m.phone_cannot_resolve(0, "64 bytes from 1.2.3.4"))
+        self.assertFalse(m.phone_cannot_resolve(1, "100% packet loss"))          # resolves, just unreachable
+
+
 class SubprocessStdin(unittest.TestCase):
     def test_children_do_not_inherit_our_stdin(self):
         """Regression: `adb shell` swallowed keystrokes because children inherited stdin."""

@@ -1,4 +1,10 @@
 # Changelog
+## 0.4.0
+- **Automatic internal-host detection:** after you pick the app(s), routeroid scans their APK (dex, Flutter `libapp.so`,
+  assets) for hostnames, keeps those that match the scope guard and that the *phone* cannot resolve, and adds hostnames the
+  app already failed to resolve in logcat. No more typing hostnames by hand (you just confirm).
+- Pressing `t` in a session re-checks logcat for `Failed host lookup` / `UnknownHostException` and offers to map the host.
+- A remembered selection with no hosts is re-checked instead of silently reused.
 ## 0.3.0
 - **Terminal UI:** ASCII banner, `[+] [*] [!] [x] [~]` log levels, coloured status marks, coloured prompts and a spinner
   while waiting for a device. Plain output when stdout is not a terminal.

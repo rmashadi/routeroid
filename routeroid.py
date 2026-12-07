@@ -18,6 +18,7 @@ For authorized security testing only.
 """
 import argparse
 import datetime
+import html
 import json
 import os
 import re
@@ -31,8 +32,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 TOOL = "routeroid"
 TAG = TOOL                                   # marker written into the phone's hosts file
@@ -276,6 +278,42 @@ def parse_hosts(text):
     return out
 
 
+_HOST_RX = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+"
+
+
+def parse_unresolved_hosts(text, strict=False):
+    """Hostnames the app failed to resolve, from logcat text (Dart, Java/OkHttp and libc styles). Deduplicated, in order."""
+    pats = [rf"Failed host lookup:\s*['\"]({_HOST_RX})['\"]",
+            rf"Unable to resolve host\s*['\"]?({_HOST_RX})",
+            rf"UnknownHostException:[^\n]*?({_HOST_RX})",
+            rf"No address associated with hostname[^\n]*?['\"]({_HOST_RX})['\"]"]
+    if strict:                                   # free-form text (screen dumps): only the unambiguous phrasings
+        pats = pats[:2]
+    found = []
+    for line in text.splitlines():
+        for rx in pats:
+            for m in re.finditer(rx, line, re.I):
+                h = m.group(1).lower()
+                if h not in found:
+                    found.append(h)
+    return found
+
+
+def extract_hosts(blob):
+    """Hostnames that appear in URLs inside binary data (bytes). Deduplicated, in order of first appearance."""
+    out = []
+    for m in re.finditer(rb"https?://(" + _HOST_RX.encode() + rb")(?![a-z0-9.-]*[A-Z_])", blob, re.I):
+        h = m.group(1).decode("ascii", "ignore").lower().rstrip(".")
+        if "." in h and h not in out and not h.endswith((".png", ".jpg", ".svg", ".js", ".css", ".json", ".html")):
+            out.append(h)
+    return out
+
+
+def phone_cannot_resolve(rc, output):
+    """True when `ping` on the phone reports that the name could not be resolved."""
+    return rc != 0 and bool(re.search(r"unknown host|bad address|name or service not known|not resolve|no address", output, re.I))
+
+
 def load_state(path=None):
     try:
         with open(path or STATE_PATH) as f:
@@ -413,6 +451,77 @@ def hosts_ok(dev, hosts):
 def reverse_ok(dev, port):
     rc, out, _ = dev.adb("reverse", "--list")
     return f"tcp:{port}" in out
+
+
+def phone_resolves(dev, host):
+    rc, out, err = dev.sh(f"ping -c 1 -W 2 {shlex.quote(host)} 2>&1", timeout=15)
+    return not phone_cannot_resolve(rc, out + err)
+
+
+def apk_hosts(dev, pkg, limit=64 * 1024 * 1024):
+    """Hostnames found in URLs inside the app's APK(s): dex, Flutter's libapp.so, assets. Best effort."""
+    rc, out, _ = dev.sh(f"pm path {pkg}")
+    paths = [l.split(":", 1)[1].strip() for l in out.splitlines() if l.startswith("package:")]
+    hosts = []
+    with tempfile.TemporaryDirectory() as td:
+        for i, rp in enumerate(paths):
+            local = os.path.join(td, f"{i}.apk")
+            if dev.adb("pull", rp, local, timeout=120)[0] != 0:
+                continue
+            try:
+                with zipfile.ZipFile(local) as z:
+                    for info in z.infolist():
+                        n = info.filename
+                        if info.file_size <= limit and (n.endswith((".dex", "libapp.so", ".json", ".xml", ".properties", ".env"))
+                                                        or n.startswith(("assets/", "res/raw/"))):
+                            for h in extract_hosts(z.read(info)):
+                                if h not in hosts:
+                                    hosts.append(h)
+            except (zipfile.BadZipFile, OSError):
+                continue
+    return hosts
+
+
+def screen_text(dev):
+    """Text currently on the phone's screen (uiautomator dump), HTML-unescaped. Empty string if unavailable."""
+    dev.sh(f"mkdir -p {DEVDIR}")
+    dev.su(f"uiautomator dump {DEVDIR}/ui.xml >/dev/null 2>&1", timeout=30)
+    return html.unescape(dev.su(f"cat {DEVDIR}/ui.xml 2>/dev/null")[1])
+
+
+def logcat_unresolved(dev, uids=()):
+    """Unresolvable hostnames currently in the phone's logcat (restricted to the given UIDs when supported)."""
+    text = dev.adb("logcat", "-d", "-v", "brief", timeout=30)[1]
+    for u in uids:
+        text += "\n" + dev.adb("logcat", "-d", "--uid", str(u), timeout=30)[1]
+    return parse_unresolved_hosts(text)
+
+
+def scoped_label(host, scope_regex):
+    """Stricter than scope_violations: the test-environment word must be a whole label part (stg-api, api.dev),
+    so 'developers.google.com' does not count as 'dev'."""
+    name = host.rsplit(".", 1)[0]                      # ignore the TLD: docs.flutter.dev is not a dev environment
+    return bool(re.search(rf"(?:^|[.-])(?:{scope_regex})(?:[.-]|$)", name, re.I))
+
+
+def discover_hosts(dev, args, uids, known=()):
+    """Work out which internal hostnames the selected app(s) need mapped. Sources, in order:
+    1. hostnames inside the APK that look like a test environment and that the PHONE cannot resolve
+       (apps that build the URL at runtime will not show up here);
+    2. hostnames the app failed to resolve in logcat;
+    3. an error currently visible on the phone's screen ("Failed host lookup: 'host'").
+    Returns hosts not already in `known`."""
+    ok = lambda h: h not in known and not scope_violations([h], args.scope_regex, args.allow_any_host)
+    cands = []
+    for pkg in uids:
+        for h in apk_hosts(dev, pkg):
+            if h not in cands and (args.allow_any_host or scoped_label(h, args.scope_regex)):
+                cands.append(h)
+    found = [h for h in cands[:40] if h not in known and not phone_resolves(dev, h)]
+    for h in logcat_unresolved(dev, uids.values()) + parse_unresolved_hosts(screen_text(dev), strict=True):
+        if h not in found and ok(h):
+            found.append(h)
+    return found
 
 
 # ------------------------------------------------------------------ actions
@@ -760,17 +869,39 @@ def interactive_selection(dev, args, saved):
     if saved and saved.get("packages"):
         print(f"\nLast time on this device: {', '.join(saved['packages'])}" + (f"  hosts: {', '.join(saved['hosts'])}" if saved.get("hosts") else ""))
         if yes("Reuse it?", True):
-            return saved["packages"], saved.get("hosts", [])
-    pkgs = pick_apps(dev)
+            pkgs, hosts = saved["packages"], list(saved.get("hosts", []))
+            if hosts:
+                return pkgs, hosts
+        else:
+            pkgs = pick_apps(dev)
+            hosts = list(args.host)
+    else:
+        pkgs = pick_apps(dev)
+        hosts = list(args.host)
     if not pkgs:
         return [], []
-    print("\nHostnames the PHONE cannot resolve (internal/VPN-only). The tool maps them to the proxy.")
-    print("Leave empty if the app only talks to public hosts.")
-    hosts = parse_hosts(ask("Internal hosts (comma separated, empty = none): ", ""))
+    if not hosts:
+        uids, _ = resolve_uids(dev, pkgs)
+        log("Looking for internal hostnames the phone cannot resolve (APK + logcat) ...")
+        hosts = discover_hosts(dev, args, uids)
+        if not hosts and uids:
+            log("Nothing yet: launching the app(s) for a few seconds to see which hosts fail to resolve ...")
+            dev.adb("logcat", "-c")
+            for p in uids:
+                dev.sh(f"am force-stop {p}; monkey -p {p} -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1")
+            spin_wait(10, "waiting for the app to make requests…")
+            hosts = discover_hosts(dev, args, uids)
+        if hosts:
+            print(paint("Detected hosts to map to the proxy:", GREEN, BOLD) + " " + ", ".join(hosts))
+            if not yes("Use them?", True):
+                hosts = parse_hosts(ask("Internal hosts (comma separated, empty = none): ", ""))
+        else:
+            log("No unresolvable hosts found: assuming the app only talks to public hosts. "
+                "(If it fails with 'Failed host lookup', press t in the session to re-check, or pass --host.)")
     return pkgs, hosts
 
 
-def run_session(dev, args, uids):
+def run_session(dev, args, uids, sel=None):
     """Apply the redirect and keep it healthy until the user quits/switches or the device is unplugged.
     Returns 'quit' | 'switch' | 'unplugged'."""
     ok = setup(dev, args, uids)
@@ -817,6 +948,17 @@ def run_session(dev, args, uids):
             elif c in ("t", "test"):
                 args.packages = list(uids)
                 cmd_test(args)
+                new = [h for h in logcat_unresolved(dev, uids.values()) + parse_unresolved_hosts(screen_text(dev), strict=True)
+                       if h not in args.host and not scope_violations([h], args.scope_regex, args.allow_any_host)]
+                new = list(dict.fromkeys(new))
+                if new:
+                    print(paint("The app failed to resolve:", YELLOW, BOLD) + " " + ", ".join(new))
+                    if yes("Map them to the proxy and re-apply?", True):
+                        args.host = args.host + new
+                        setup(dev, args, uids)
+                        if sel is not None:
+                            sel["hosts"] = list(args.host)
+                        log("Restart the app (press t again) to use the new mapping.")
             elif c in ("?", "h", "help"):
                 print("  s = pick other app(s)   t = restart the app(s) and show whether traffic reaches the proxy\n"
                       "  i = full status   q = quit (asks whether to remove the redirect)")
@@ -868,7 +1010,9 @@ def cmd_auto(args):
             if not uids:
                 selection.pop(serial, None)
                 continue
-            result = run_session(dev, args, uids)
+            result = run_session(dev, args, uids, sel)
+            if state.get(serial) is sel:
+                save_state(state)
             if result == "switch":
                 selection.pop(serial, None)
                 state.pop(serial, None)
